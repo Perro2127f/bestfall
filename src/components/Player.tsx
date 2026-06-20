@@ -11,12 +11,16 @@ export default function Player() {
   const currentAnimRef = useRef<string>('Idle')
   const modelConfigured = useRef(false)
   
+  // Estado de teclas
   const [keys, setKeys] = useState({
     w: false, a: false, s: false, d: false
   })
-  const [isJumping, setIsJumping] = useState(false)
-  const jumpHeightRef = useRef(0)
-  const velocityRef = useRef(0)
+  
+  // Variables de física de salto
+  const isJumping = useRef(false)
+  const velocityY = useRef(0)
+  const playerHeight = useRef(0)
+  const groundLevel = 0 // Nivel del suelo
   
   // Cámara orbital
   const cameraAngle = useRef({ yaw: 0, pitch: 0.3 })
@@ -33,6 +37,7 @@ export default function Player() {
   const rifleIdleFbx = useFBX('/models/animations/Rifle_Idle.fbx')
   const runFbx = useFBX('/models/animations/Running.fbx')
   
+  // Nombrar animaciones
   useEffect(() => {
     if (idleFbx.animations[0]) idleFbx.animations[0].name = 'Idle'
     if (gunplayFbx.animations[0]) gunplayFbx.animations[0].name = 'Gunplay'
@@ -49,7 +54,7 @@ export default function Player() {
     runFbx.animations[0]
   ].filter(Boolean)
   
-  // CORRECCIÓN: Aplicar skeleton UNA SOLA VEZ
+  // Aplicar skeleton UNA SOLA VEZ
   useEffect(() => {
     if (model && idleFbx && !skeletonApplied.current) {
       let sourceSkeleton: THREE.Skeleton | null = null
@@ -74,14 +79,15 @@ export default function Player() {
   
   const { actions } = useAnimations(allAnimations, model)
   
-  // CORRECCIÓN: Configurar modelo UNA SOLA VEZ
+  // Configurar modelo UNA SOLA VEZ
   useEffect(() => {
     if (model && actions && !modelConfigured.current) {
       model.scale.set(0.01, 0.01, 0.01)
 
-      // Calcular offset de pies (Box3 ya incluye la escala aplicada al objeto)
+      // Calcular offset de pies para que el modelo esté sobre el suelo
       const box = new THREE.Box3().setFromObject(model)
       const feetOffset = -box.min.y
+      playerHeight.current = feetOffset
       model.position.set(0, feetOffset, 0)
       
       console.log('✅ Modelo configurado UNA VEZ, feetOffset:', feetOffset)
@@ -111,6 +117,7 @@ export default function Player() {
     }
   }
   
+  // Manejo de teclado
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const key = e.key.toLowerCase()
@@ -120,10 +127,10 @@ export default function Player() {
       if (key === 'd') setKeys(k => ({ ...k, d: true }))
       if (key === ' ') {
         e.preventDefault()
-        if (!isJumping) {
-          setIsJumping(true)
-          velocityRef.current = 8
-          jumpHeightRef.current = 0
+        // Solo saltar si está en el suelo
+        if (!isJumping.current && groupRef.current) {
+          isJumping.current = true
+          velocityY.current = 10 // Fuerza de salto
           playAnimation('Jump', 0.3)
         }
       }
@@ -143,8 +150,9 @@ export default function Player() {
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('keyup', handleKeyUp)
     }
-  }, [isJumping])
+  }, [])
   
+  // Control de cámara con mouse
   useEffect(() => {
     const canvas = gl.domElement
     
@@ -169,11 +177,13 @@ export default function Player() {
     }
   }, [gl])
   
-  useFrame((state, delta) => {
+  // Loop principal del juego
+  useFrame((_, delta) => {
     if (!groupRef.current || !modelRef.current) return
     
-    const moveSpeed = 5 * delta
+    const moveSpeed = 8 * delta
     
+    // Calcular dirección basada en la cámara
     const forward = new THREE.Vector3(
       -Math.sin(cameraAngle.current.yaw),
       0,
@@ -195,46 +205,43 @@ export default function Player() {
     
     const isMoving = direction.length() > 0
     
-    // CORRECCIÓN: Aplicar salto al modelo, no al grupo
-    if (isMoving && !isJumping) {
+    // Movimiento horizontal (siempre activo, incluso saltando)
+    if (isMoving) {
       direction.normalize()
       groupRef.current.position.x += direction.x * moveSpeed
       groupRef.current.position.z += direction.z * moveSpeed
       
+      // Rotar modelo hacia la dirección de movimiento
       const targetRotation = Math.atan2(direction.x, direction.z)
       modelRef.current.rotation.y = targetRotation
       
-      if (currentAnimRef.current !== 'Run') {
+      // Animación de correr solo si no está saltando
+      if (!isJumping.current && currentAnimRef.current !== 'Run') {
         playAnimation('Run', 0.5)
       }
-    } else if (!isMoving && !isJumping) {
+    } else if (!isMoving && !isJumping.current) {
       if (currentAnimRef.current !== 'Idle') {
         playAnimation('Idle', 0.5)
       }
     }
     
-    // CORRECCIÓN: Salto aplicado al modelo, no al grupo
-    if (isJumping) {
-      velocityRef.current -= 20 * delta
-      jumpHeightRef.current += velocityRef.current * delta
+    // Física de salto CORREGIDA
+    if (isJumping.current) {
+      // Aplicar gravedad
+      const gravity = 25 // Gravedad más fuerte para salto más natural
+      velocityY.current -= gravity * delta
       
-      // Aplicar salto al modelo (que ya tiene feetOffset)
-      if (model) {
-        const box = new THREE.Box3().setFromObject(model)
-        const feetOffset = -box.min.y
-        model.position.y = feetOffset + jumpHeightRef.current
-      }
+      // Actualizar posición Y del grupo completo (no solo del modelo)
+      groupRef.current.position.y += velocityY.current * delta
       
-      if (jumpHeightRef.current <= 0) {
-        jumpHeightRef.current = 0
-        if (model) {
-          const box = new THREE.Box3().setFromObject(model)
-          const feetOffset = -box.min.y
-          model.position.y = feetOffset
-        }
-        setIsJumping(false)
-        velocityRef.current = 0
+      // Detectar colisión con el suelo
+      if (groupRef.current.position.y <= groundLevel) {
+        // Aterrizar
+        groupRef.current.position.y = groundLevel
+        isJumping.current = false
+        velocityY.current = 0
         
+        // Volver a animación de correr o idle
         if (isMoving) {
           playAnimation('Run', 0.5)
         } else {
@@ -243,13 +250,19 @@ export default function Player() {
       }
     }
     
-    // Cámara orbital
+    // Asegurar que el modelo mantenga su offset vertical correcto
+    if (model && playerHeight.current > 0) {
+      model.position.y = playerHeight.current
+    }
+    
+    // Cámara orbital siguiendo al jugador
     const playerPos = groupRef.current.position.clone()
     
     const cameraX = playerPos.x + cameraDistance * Math.sin(cameraAngle.current.yaw) * Math.cos(cameraAngle.current.pitch)
     const cameraY = playerPos.y + cameraHeight + cameraDistance * Math.sin(cameraAngle.current.pitch)
     const cameraZ = playerPos.z + cameraDistance * Math.cos(cameraAngle.current.yaw) * Math.cos(cameraAngle.current.pitch)
     
+    // Evitar que la cámara vaya debajo del suelo
     const finalCameraY = Math.max(cameraY, 1.2)
     
     camera.position.lerp(new THREE.Vector3(cameraX, finalCameraY, cameraZ), 0.15)
